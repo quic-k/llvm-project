@@ -50,6 +50,11 @@ public:
     // specifiers.
     NoAsmVariants = true;
 
+    // Emit constrained FP intrinsics so that floating-point operations are not
+    // speculated past control flow, which would leave spurious exception flags
+    // set.
+    HasStrictFP = true;
+
     LargeArrayMinWidth = 64;
     LargeArrayAlign = 64;
     UseBitFieldTypeAlignment = true;
