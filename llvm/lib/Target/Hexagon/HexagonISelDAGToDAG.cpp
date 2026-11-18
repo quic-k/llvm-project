@@ -941,6 +941,18 @@ void HexagonDAGToDAGISel::SelectQ2V(SDNode *N) {
   ReplaceNode(N, T);
 }
 
+// The nodes of the division sequences implement a non-constrained division, so
+// they are marked as not raising FP exceptions, like the nodes selected from
+// non-constrained operations.
+template <typename... Ts>
+static SDNode *getNonConstrainedFPNode(SelectionDAG *DAG, Ts &&...Args) {
+  SDNode *N = DAG->getMachineNode(std::forward<Ts>(Args)...);
+  SDNodeFlags Flags;
+  Flags.setNoFPExcept(true);
+  N->setFlags(Flags);
+  return N;
+}
+
 void HexagonDAGToDAGISel::FDiv(SDNode *N) {
   const SDLoc &dl(N);
   ArrayRef<EVT> ResultType(N->value_begin(), N->value_end());
@@ -948,47 +960,50 @@ void HexagonDAGToDAGISel::FDiv(SDNode *N) {
   Ops = {N->getOperand(0), N->getOperand(1)};
   SDVTList VTs;
   VTs = CurDAG->getVTList(MVT::f32, MVT::f32);
-  SDNode *ResScale = CurDAG->getMachineNode(Hexagon::F2_sfrecipa, dl, VTs, Ops);
-  SDNode *D = CurDAG->getMachineNode(Hexagon::F2_sffixupd, dl, MVT::f32, Ops);
+  SDNode *ResScale =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sfrecipa, dl, VTs, Ops);
+  SDNode *D =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupd, dl, MVT::f32, Ops);
 
   SDValue C = CurDAG->getTargetConstant(0x3f800000, dl, MVT::i32);
   SDNode *constNode =
-      CurDAG->getMachineNode(Hexagon::A2_tfrsi, dl, MVT::f32, C);
+      getNonConstrainedFPNode(CurDAG, Hexagon::A2_tfrsi, dl, MVT::f32, C);
 
-  SDNode *n = CurDAG->getMachineNode(Hexagon::F2_sffixupn, dl, MVT::f32, Ops);
-  SDNode *Err = CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32,
-                                       SDValue(constNode, 0), SDValue(D, 0),
-                                       SDValue(ResScale, 0));
-  SDNode *NewRec = CurDAG->getMachineNode(Hexagon::F2_sffma_lib, dl, MVT::f32,
-                                          SDValue(ResScale, 0), SDValue(Err, 0),
-                                          SDValue(ResScale, 0));
-  SDNode *newErr = CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32,
-                                          SDValue(constNode, 0), SDValue(D, 0),
-                                          SDValue(NewRec, 0));
-  SDNode *q = CurDAG->getMachineNode(
-      Hexagon::A2_andir, dl, MVT::f32, SDValue(n, 0),
+  SDNode *n =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupn, dl, MVT::f32, Ops);
+  SDNode *Err = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
+                                        MVT::f32, SDValue(constNode, 0),
+                                        SDValue(D, 0), SDValue(ResScale, 0));
+  SDNode *NewRec = getNonConstrainedFPNode(
+      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(ResScale, 0),
+      SDValue(Err, 0), SDValue(ResScale, 0));
+  SDNode *newErr = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
+                                           MVT::f32, SDValue(constNode, 0),
+                                           SDValue(D, 0), SDValue(NewRec, 0));
+  SDNode *q = getNonConstrainedFPNode(
+      CurDAG, Hexagon::A2_andir, dl, MVT::f32, SDValue(n, 0),
       CurDAG->getTargetConstant(0x80000000, dl, MVT::i32));
   SDNode *NewQ =
-      CurDAG->getMachineNode(Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(q, 0),
-                             SDValue(n, 0), SDValue(NewRec, 0));
-  SDNode *NNewRec = CurDAG->getMachineNode(
-      Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewRec, 0),
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32,
+                              SDValue(q, 0), SDValue(n, 0), SDValue(NewRec, 0));
+  SDNode *NNewRec = getNonConstrainedFPNode(
+      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewRec, 0),
       SDValue(newErr, 0), SDValue(NewRec, 0));
   SDNode *qErr =
-      CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32, SDValue(n, 0),
-                             SDValue(D, 0), SDValue(NewQ, 0));
-  SDNode *NNewQ = CurDAG->getMachineNode(Hexagon::F2_sffma_lib, dl, MVT::f32,
-                                         SDValue(NewQ, 0), SDValue(qErr, 0),
-                                         SDValue(NNewRec, 0));
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl, MVT::f32,
+                              SDValue(n, 0), SDValue(D, 0), SDValue(NewQ, 0));
+  SDNode *NNewQ = getNonConstrainedFPNode(
+      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewQ, 0),
+      SDValue(qErr, 0), SDValue(NNewRec, 0));
 
   SDNode *NqErr =
-      CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32, SDValue(n, 0),
-                             SDValue(NNewQ, 0), SDValue(D, 0));
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl, MVT::f32,
+                              SDValue(n, 0), SDValue(NNewQ, 0), SDValue(D, 0));
   std::array<SDValue, 4> temp1 = {SDValue(NNewQ, 0), SDValue(NqErr, 0),
                                   SDValue(NNewRec, 0), SDValue(ResScale, 1)};
   ArrayRef<SDValue> OpValue1(temp1);
-  SDNode *FinalNewQ =
-      CurDAG->getMachineNode(Hexagon::F2_sffma_sc, dl, MVT::f32, OpValue1);
+  SDNode *FinalNewQ = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffma_sc, dl,
+                                              MVT::f32, OpValue1);
   ReplaceNode(N, FinalNewQ);
 }
 
@@ -999,29 +1014,33 @@ void HexagonDAGToDAGISel::FastFDiv(SDNode *N) {
   Ops = {N->getOperand(0), N->getOperand(1)};
   SDVTList VTs;
   VTs = CurDAG->getVTList(MVT::f32, MVT::f32);
-  SDNode *ResScale = CurDAG->getMachineNode(Hexagon::F2_sfrecipa, dl, VTs, Ops);
-  SDNode *D = CurDAG->getMachineNode(Hexagon::F2_sffixupd, dl, MVT::f32, Ops);
+  SDNode *ResScale =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sfrecipa, dl, VTs, Ops);
+  SDNode *D =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupd, dl, MVT::f32, Ops);
 
   SDValue C = CurDAG->getTargetConstant(0x3f800000, dl, MVT::i32);
   SDNode *constNode =
-      CurDAG->getMachineNode(Hexagon::A2_tfrsi, dl, MVT::f32, C);
+      getNonConstrainedFPNode(CurDAG, Hexagon::A2_tfrsi, dl, MVT::f32, C);
 
-  SDNode *n = CurDAG->getMachineNode(Hexagon::F2_sffixupn, dl, MVT::f32, Ops);
-  SDNode *Err = CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32,
-                                       SDValue(constNode, 0), SDValue(D, 0),
-                                       SDValue(ResScale, 0));
-  SDNode *NewRec = CurDAG->getMachineNode(Hexagon::F2_sffma_lib, dl, MVT::f32,
-                                          SDValue(ResScale, 0), SDValue(Err, 0),
-                                          SDValue(ResScale, 0));
-  SDNode *newErr = CurDAG->getMachineNode(Hexagon::F2_sffms_lib, dl, MVT::f32,
-                                          SDValue(constNode, 0), SDValue(D, 0),
-                                          SDValue(NewRec, 0));
+  SDNode *n =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupn, dl, MVT::f32, Ops);
+  SDNode *Err = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
+                                        MVT::f32, SDValue(constNode, 0),
+                                        SDValue(D, 0), SDValue(ResScale, 0));
+  SDNode *NewRec = getNonConstrainedFPNode(
+      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(ResScale, 0),
+      SDValue(Err, 0), SDValue(ResScale, 0));
+  SDNode *newErr = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
+                                           MVT::f32, SDValue(constNode, 0),
+                                           SDValue(D, 0), SDValue(NewRec, 0));
 
-  SDNode *NNewRec = CurDAG->getMachineNode(
-      Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewRec, 0),
+  SDNode *NNewRec = getNonConstrainedFPNode(
+      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewRec, 0),
       SDValue(newErr, 0), SDValue(NewRec, 0));
-  SDNode *FinalNewQ = CurDAG->getMachineNode(
-      Hexagon::F2_sfmpy, dl, MVT::f32, SDValue(NNewRec, 0), SDValue(n, 0));
+  SDNode *FinalNewQ =
+      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sfmpy, dl, MVT::f32,
+                              SDValue(NNewRec, 0), SDValue(n, 0));
   ReplaceNode(N, FinalNewQ);
 }
 

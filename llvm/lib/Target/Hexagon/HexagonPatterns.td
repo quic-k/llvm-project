@@ -520,6 +520,30 @@ def: OpR_R_pat<F2_conv_df2uw_chop, pf1<fp_to_uint>, i32, F64>;
 def: OpR_R_pat<F2_conv_sf2ud_chop, pf1<fp_to_uint>, i64, F32>;
 def: OpR_R_pat<F2_conv_df2ud_chop, pf1<fp_to_uint>, i64, F64>;
 
+// Constrained (strict) conversions select the same instructions.
+def: OpR_R_pat<F2_conv_sf2df,      pf1<strict_fpextend>,   f64, F32>;
+def: OpR_R_pat<F2_conv_df2sf,      pf1<strict_fpround>,    f32, F64>;
+
+def: OpR_R_pat<F2_conv_w2sf,       pf1<strict_sint_to_fp>, f32, I32>;
+def: OpR_R_pat<F2_conv_d2sf,       pf1<strict_sint_to_fp>, f32, I64>;
+def: OpR_R_pat<F2_conv_w2df,       pf1<strict_sint_to_fp>, f64, I32>;
+def: OpR_R_pat<F2_conv_d2df,       pf1<strict_sint_to_fp>, f64, I64>;
+
+def: OpR_R_pat<F2_conv_uw2sf,      pf1<strict_uint_to_fp>, f32, I32>;
+def: OpR_R_pat<F2_conv_ud2sf,      pf1<strict_uint_to_fp>, f32, I64>;
+def: OpR_R_pat<F2_conv_uw2df,      pf1<strict_uint_to_fp>, f64, I32>;
+def: OpR_R_pat<F2_conv_ud2df,      pf1<strict_uint_to_fp>, f64, I64>;
+
+def: OpR_R_pat<F2_conv_sf2w_chop,  pf1<strict_fp_to_sint>, i32, F32>;
+def: OpR_R_pat<F2_conv_df2w_chop,  pf1<strict_fp_to_sint>, i32, F64>;
+def: OpR_R_pat<F2_conv_sf2d_chop,  pf1<strict_fp_to_sint>, i64, F32>;
+def: OpR_R_pat<F2_conv_df2d_chop,  pf1<strict_fp_to_sint>, i64, F64>;
+
+def: OpR_R_pat<F2_conv_sf2uw_chop, pf1<strict_fp_to_uint>, i32, F32>;
+def: OpR_R_pat<F2_conv_df2uw_chop, pf1<strict_fp_to_uint>, i32, F64>;
+def: OpR_R_pat<F2_conv_sf2ud_chop, pf1<strict_fp_to_uint>, i64, F32>;
+def: OpR_R_pat<F2_conv_df2ud_chop, pf1<strict_fp_to_uint>, i64, F64>;
+
 def: Pat<(i32 (fp_to_bf16 F32:$v)),
          (C2_mux (F2_sfclass F32:$v, 0x10), (A2_tfrsi(i32 0x7fff)),
            (C2_mux
@@ -533,6 +557,18 @@ def: Pat<(i32 (fp_to_bf16 F32:$v)),
                  (A2_tfrsi (i32 65535))))
          )>;
 // Bitcast is different than [fp|sint|uint]_to_[sint|uint|fp].
+def: Pat<(i32 (strict_fp_to_bf16 F32:$v)),
+         (C2_mux (F2_sfclass F32:$v, 0x10), (A2_tfrsi(i32 0x7fff)),
+           (C2_mux
+             (C2_cmpeq
+               (A2_and F32:$v, (A2_tfrsi (i32 0x1FFFF))),
+               (A2_tfrsi (i32 0x08000))),
+             (A2_and (A2_asrh F32:$v), (A2_tfrsi (i32 65535))),
+             (A2_and
+               (A2_asrh
+                 (A2_add F32:$v, (A2_and F32:$v, (A2_tfrsi (i32 0x8000))))),
+                 (A2_tfrsi (i32 65535))))
+         )>;
 def: Pat<(i32 (bitconvert F32:$v)), (I32:$v)>;
 def: Pat<(f32 (bitconvert I32:$v)), (F32:$v)>;
 def: Pat<(i64 (bitconvert F64:$v)), (I64:$v)>;
@@ -1641,6 +1677,9 @@ def: OpR_RR_pat<C2_and,       Mul,        v8i1,  V8I1>;
 def: OpR_RR_pat<F2_sfadd,     pf2<fadd>,    f32, F32>;
 def: OpR_RR_pat<F2_sfsub,     pf2<fsub>,    f32, F32>;
 def: OpR_RR_pat<F2_sfmpy,     pf2<fmul>,    f32, F32>;
+def: OpR_RR_pat<F2_sfadd,     pf2<strict_fadd>, f32, F32>;
+def: OpR_RR_pat<F2_sfsub,     pf2<strict_fsub>, f32, F32>;
+def: OpR_RR_pat<F2_sfmpy,     pf2<strict_fmul>, f32, F32>;
 def: OpR_RR_pat<F2_sfmin,     pf2<fminimumnum>, f32, F32>;
 def: OpR_RR_pat<F2_sfmax,     pf2<fmaximumnum>, f32, F32>;
 def: OpR_RR_pat<F2_sfmin,     pf2<fminnum>, f32, F32>;
@@ -1649,6 +1688,8 @@ def: OpR_RR_pat<F2_sfmax,     pf2<fmaxnum>, f32, F32>;
 let Predicates = [HasV66] in {
   def: OpR_RR_pat<F2_dfadd,     pf2<fadd>,    f64, F64>;
   def: OpR_RR_pat<F2_dfsub,     pf2<fsub>,    f64, F64>;
+  def: OpR_RR_pat<F2_dfadd,     pf2<strict_fadd>, f64, F64>;
+  def: OpR_RR_pat<F2_dfsub,     pf2<strict_fsub>, f64, F64>;
 }
 
 def DfMpy: OutPatFrag<(ops node:$Rs, node:$Rt),
@@ -1674,6 +1715,8 @@ let Predicates = [HasV67] in {
 
   def: Pat<(fmul F64:$Rs, F64:$Rt), (DfMpy (F2_dfmpyfix $Rs, $Rt),
                                            (F2_dfmpyfix $Rt, $Rs))>;
+  def: Pat<(strict_fmul F64:$Rs, F64:$Rt), (DfMpy (F2_dfmpyfix $Rs, $Rt),
+                                                  (F2_dfmpyfix $Rt, $Rs))>;
 }
 
 // In expressions like a0*b0 + a1*b1 + ..., prefer to generate multiply-add,
@@ -1961,6 +2004,10 @@ let Predicates = [UseCompound] in {
 def: Pat<(fma F32:$Rs, F32:$Rt, F32:$Rx),
          (F2_sffma F32:$Rx, F32:$Rs, F32:$Rt)>;
 def: Pat<(fma (fneg F32:$Rs), F32:$Rt, F32:$Rx),
+         (F2_sffms F32:$Rx, F32:$Rs, F32:$Rt)>;
+def: Pat<(strict_fma F32:$Rs, F32:$Rt, F32:$Rx),
+         (F2_sffma F32:$Rx, F32:$Rs, F32:$Rt)>;
+def: Pat<(strict_fma (fneg F32:$Rs), F32:$Rt, F32:$Rx),
          (F2_sffms F32:$Rx, F32:$Rs, F32:$Rt)>;
 
 def: Pat<(mul V2I32:$Rs, V2I32:$Rt),

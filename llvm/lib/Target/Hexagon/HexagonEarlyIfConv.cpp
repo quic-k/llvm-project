@@ -684,6 +684,8 @@ bool HexagonEarlyIfConversion::isSafeToSpeculate(const MachineInstr *MI)
     return false;
   if (MI->hasUnmodeledSideEffects())
     return false;
+  if (MI->mayRaiseFPException())
+    return false;
   if (MI->getOpcode() == TargetOpcode::LIFETIME_END)
     return false;
 

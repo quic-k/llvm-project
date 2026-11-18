@@ -1123,6 +1123,19 @@ HexagonTargetLowering::LowerVACOPY(SDValue Op, SelectionDAG &DAG) const {
                        MachinePointerInfo(SrcSV));
 }
 
+SDValue HexagonTargetLowering::LowerStrictFSETCC(SDValue Op,
+                                                 SelectionDAG &DAG) const {
+  // The compare is not part of the chain, so a compare whose result is unused
+  // is removed.
+  const SDLoc &dl(Op);
+  SDValue Chain = Op.getOperand(0);
+  SDValue LHS = Op.getOperand(1);
+  SDValue RHS = Op.getOperand(2);
+  ISD::CondCode CC = Op.getOperandCondCode(3);
+  SDValue Cmp = DAG.getSetCC(dl, Op.getValueType(), LHS, RHS, CC);
+  return DAG.getMergeValues({Cmp, Chain}, dl);
+}
+
 SDValue HexagonTargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
   const SDLoc &dl(Op);
   SDValue LHS = Op.getOperand(0);
@@ -1920,6 +1933,15 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FMUL, MVT::f64, Expand);
   setOperationAction(ISD::FDIV, MVT::f32, Custom);
 
+  // Constrained FP operations are kept as STRICT_* nodes, selected by the
+  // patterns in HexagonPatterns.td, instead of being mutated to the
+  // non-constrained operations. Constrained operations without an action here
+  // are expanded to libcalls.
+  IsStrictFPEnabled = true;
+  setOperationAction(
+      {ISD::STRICT_FADD, ISD::STRICT_FSUB, ISD::STRICT_FMUL, ISD::STRICT_FMA},
+      MVT::f32, Legal);
+
   setOperationAction(ISD::FMINIMUMNUM, MVT::f32, Legal);
   setOperationAction(ISD::FMAXIMUMNUM, MVT::f32, Legal);
   setOperationAction(ISD::FMINNUM, MVT::f32, Legal);
@@ -1942,6 +1964,24 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::SINT_TO_FP, MVT::i8,  Promote);
   setOperationAction(ISD::SINT_TO_FP, MVT::i16, Promote);
 
+  // Constrained conversions and compares, mirroring the non-constrained
+  // actions above. Compares are lowered to ordinary compares, see
+  // LowerStrictFSETCC.
+  for (unsigned Opc : {ISD::STRICT_FP_TO_UINT, ISD::STRICT_FP_TO_SINT,
+                       ISD::STRICT_UINT_TO_FP, ISD::STRICT_SINT_TO_FP})
+    for (MVT VT : {MVT::i1, MVT::i8, MVT::i16})
+      setOperationAction(Opc, VT, Promote);
+  for (MVT VT : {MVT::i32, MVT::i64}) {
+    setOperationAction(ISD::STRICT_FP_TO_UINT, VT, Legal);
+    setOperationAction(ISD::STRICT_FP_TO_SINT, VT, Legal);
+    setOperationAction(ISD::STRICT_UINT_TO_FP, VT, Legal);
+    setOperationAction(ISD::STRICT_SINT_TO_FP, VT, Legal);
+  }
+  setOperationAction(ISD::STRICT_FP_EXTEND, MVT::f64, Legal);
+  setOperationAction(ISD::STRICT_FP_ROUND, MVT::f32, Legal);
+  for (MVT VT : {MVT::f32, MVT::f64})
+    setOperationAction({ISD::STRICT_FSETCC, ISD::STRICT_FSETCCS}, VT, Custom);
+
   // Special handling for half-precision floating point conversions.
   // Lower half float conversions into library calls.
   setOperationAction(ISD::FP16_TO_FP, MVT::f32, Expand);
@@ -1951,6 +1991,16 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::BF16_TO_FP, MVT::f32, Expand);
   setOperationAction(ISD::BF16_TO_FP, MVT::f64, Expand);
   setOperationAction(ISD::FP_TO_BF16, MVT::f64, Expand);
+  // The constrained versions of these conversions are not in
+  // ConstrainedOps.def, so they do not get the Expand default. Use the same
+  // actions as the non-constrained conversions.
+  setOperationAction(ISD::STRICT_FP16_TO_FP, MVT::f32, Expand);
+  setOperationAction(ISD::STRICT_FP16_TO_FP, MVT::f64, Expand);
+  setOperationAction(ISD::STRICT_FP_TO_FP16, MVT::f32, Expand);
+  setOperationAction(ISD::STRICT_FP_TO_FP16, MVT::f64, Expand);
+  setOperationAction(ISD::STRICT_BF16_TO_FP, MVT::f32, Expand);
+  setOperationAction(ISD::STRICT_BF16_TO_FP, MVT::f64, Expand);
+  setOperationAction(ISD::STRICT_FP_TO_BF16, MVT::f64, Expand);
 
   setLoadExtAction(ISD::EXTLOAD, MVT::f32, MVT::f16, Expand);
   setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::f16, Expand);
@@ -1979,6 +2029,7 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
   if (Subtarget.hasV66Ops()) {
     setOperationAction(ISD::FADD, MVT::f64, Legal);
     setOperationAction(ISD::FSUB, MVT::f64, Legal);
+    setOperationAction({ISD::STRICT_FADD, ISD::STRICT_FSUB}, MVT::f64, Legal);
   }
   if (Subtarget.hasV67Ops()) {
     setOperationAction(ISD::FMINIMUMNUM, MVT::f64, Legal);
@@ -1986,6 +2037,7 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::FMINNUM, MVT::f64, Legal);
     setOperationAction(ISD::FMAXNUM, MVT::f64, Legal);
     setOperationAction(ISD::FMUL,    MVT::f64, Legal);
+    setOperationAction(ISD::STRICT_FMUL, MVT::f64, Legal);
   }
 
   setTargetDAGCombine(ISD::OR);
@@ -3517,6 +3569,9 @@ HexagonTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     case ISD::VASTART:              return LowerVASTART(Op, DAG);
     case ISD::DYNAMIC_STACKALLOC:   return LowerDYNAMIC_STACKALLOC(Op, DAG);
     case ISD::SETCC:                return LowerSETCC(Op, DAG);
+    case ISD::STRICT_FSETCC:
+    case ISD::STRICT_FSETCCS:
+      return LowerStrictFSETCC(Op, DAG);
     case ISD::VSELECT:              return LowerVSELECT(Op, DAG);
     case ISD::SELECT:
       return LowerBoolVectorSelect(Op, DAG);

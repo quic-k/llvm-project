@@ -140,6 +140,10 @@ class InstHexagon<dag outs, dag ins, string asmstr, list<dag> pattern,
 
   bits<1> isFP = 0;
   let TSFlags {48} = isFP; // Floating-point.
+  // Floating-point instructions may raise exceptions. A machine instruction
+  // selected from a constrained (strict) FP node has no NoFPExcept flag, so it
+  // is not removed when its result is unused.
+  let mayRaiseFPException = isFP;
 
   bit isHMXActivate = 0;
   let TSFlags{49} = isHMXActivate;
