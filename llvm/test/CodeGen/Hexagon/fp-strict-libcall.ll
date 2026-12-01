@@ -39,13 +39,6 @@ define float @minnum_f32(float %a, float %b) {
   ret float %r
 }
 
-; CHECK-LABEL: div_f32:
-; CHECK: call __hexagon_divsf3
-define float @div_f32(float %a, float %b) {
-  %r = call float @llvm.experimental.constrained.fdiv.f32(float %a, float %b, metadata !"round.dynamic", metadata !"fpexcept.strict")
-  ret float %r
-}
-
 ; CHECK-LABEL: div_f64:
 ; CHECK: call __hexagon_divdf3
 define double @div_f64(double %a, double %b) {

@@ -149,6 +149,9 @@ public:
 
   SDValue LowerSETCC(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerStrictFSETCC(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerStrictFP_TO_UINT(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerStrictFDIV(SDValue Op, SelectionDAG &DAG) const;
+  ArrayRef<MCPhysReg> getRoundingControlRegisters() const override;
   SDValue LowerVSELECT(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerBoolVectorSelect(SDValue Op, SelectionDAG &DAG) const;
   SDValue LowerFRAMEADDR(SDValue Op, SelectionDAG &DAG) const;

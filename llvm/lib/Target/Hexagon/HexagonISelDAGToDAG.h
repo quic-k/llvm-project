@@ -113,6 +113,9 @@ public:
   void SelectFDiv(SDNode *N);
   void FDiv(SDNode *N);
   void FastFDiv(SDNode *N);
+  void StrictFDiv(SDNode *N);
+  SDNode *emitDivSequence(const SDLoc &dl, SDValue A, SDValue B,
+                          SDValue *Chain);
 
   bool isIEEEHVXIntrinsic(unsigned);
   void translateIEEEIntrinsicToQFloat(SDNode *N, unsigned &Opcode);

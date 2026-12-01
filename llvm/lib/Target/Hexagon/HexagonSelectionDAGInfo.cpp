@@ -47,6 +47,18 @@ const char *HexagonSelectionDAGInfo::getTargetNodeName(unsigned Opcode) const {
   return SelectionDAGGenTargetInfo::getTargetNodeName(Opcode);
 }
 
+bool HexagonSelectionDAGInfo::mayRaiseFPException(unsigned Opcode) const {
+  switch (Opcode) {
+  case HexagonISD::STRICT_FCMPEQ:
+  case HexagonISD::STRICT_FCMPGT:
+  case HexagonISD::STRICT_FCMPGE:
+  case HexagonISD::STRICT_FCMPUO:
+    return true;
+  default:
+    return false;
+  }
+}
+
 void HexagonSelectionDAGInfo::verifyTargetNode(const SelectionDAG &DAG,
                                                const SDNode *N) const {
   switch (N->getOpcode()) {

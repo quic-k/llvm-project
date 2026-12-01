@@ -102,6 +102,26 @@ def HexagonADDC: SDNode<"HexagonISD::ADDC", SDTIntBinOpWithCarryInOut>;
 // Sub with carry: (X, Y, Cin) -> (X+~Y+Cin, Cout).
 def HexagonSUBC: SDNode<"HexagonISD::SUBC", SDTIntBinOpWithCarryInOut>;
 
+// Constrained (strict) floating-point compares. They take and produce a chain,
+// so each compare stays in program order with the other constrained operations.
+def SDTHexagonStrictFCmp: SDTypeProfile<1, 2,
+    [SDTCisVT<0, i1>, SDTCisFP<1>, SDTCisSameAs<1, 2>]>;
+def HexagonSTRICT_FCMPEQ: SDNode<"HexagonISD::STRICT_FCMPEQ",
+    SDTHexagonStrictFCmp, [SDNPHasChain]>;
+def HexagonSTRICT_FCMPGT: SDNode<"HexagonISD::STRICT_FCMPGT",
+    SDTHexagonStrictFCmp, [SDNPHasChain]>;
+def HexagonSTRICT_FCMPGE: SDNode<"HexagonISD::STRICT_FCMPGE",
+    SDTHexagonStrictFCmp, [SDNPHasChain]>;
+def HexagonSTRICT_FCMPUO: SDNode<"HexagonISD::STRICT_FCMPUO",
+    SDTHexagonStrictFCmp, [SDNPHasChain]>;
+
+// Constrained (strict) floating-point to unsigned integer conversion, truncating
+// toward zero. Lowered from STRICT_FP_TO_UINT, see LowerStrictFP_TO_UINT.
+def SDTHexagonStrictFPToUInt: SDTypeProfile<1, 1,
+    [SDTCisInt<0>, SDTCisFP<1>]>;
+def HexagonSTRICT_FP_TO_UINT_CHOP: SDNode<"HexagonISD::STRICT_FP_TO_UINT_CHOP",
+    SDTHexagonStrictFPToUInt, [SDNPHasChain]>;
+
 // Same as ISD::SMUL_LOHI, but opaque to the combiner.
 // We want to legalize MULH[SU] to [SU]MUL_LOHI, but the
 // combiner will keep rewriting it back to MULH[SU].
@@ -539,10 +559,10 @@ def: OpR_R_pat<F2_conv_df2w_chop,  pf1<strict_fp_to_sint>, i32, F64>;
 def: OpR_R_pat<F2_conv_sf2d_chop,  pf1<strict_fp_to_sint>, i64, F32>;
 def: OpR_R_pat<F2_conv_df2d_chop,  pf1<strict_fp_to_sint>, i64, F64>;
 
-def: OpR_R_pat<F2_conv_sf2uw_chop, pf1<strict_fp_to_uint>, i32, F32>;
-def: OpR_R_pat<F2_conv_df2uw_chop, pf1<strict_fp_to_uint>, i32, F64>;
-def: OpR_R_pat<F2_conv_sf2ud_chop, pf1<strict_fp_to_uint>, i64, F32>;
-def: OpR_R_pat<F2_conv_df2ud_chop, pf1<strict_fp_to_uint>, i64, F64>;
+def: Pat<(i32 (HexagonSTRICT_FP_TO_UINT_CHOP F32:$v)), (F2_conv_sf2uw_chop F32:$v)>;
+def: Pat<(i32 (HexagonSTRICT_FP_TO_UINT_CHOP F64:$v)), (F2_conv_df2uw_chop F64:$v)>;
+def: Pat<(i64 (HexagonSTRICT_FP_TO_UINT_CHOP F32:$v)), (F2_conv_sf2ud_chop F32:$v)>;
+def: Pat<(i64 (HexagonSTRICT_FP_TO_UINT_CHOP F64:$v)), (F2_conv_df2ud_chop F64:$v)>;
 
 def: Pat<(i32 (fp_to_bf16 F32:$v)),
          (C2_mux (F2_sfclass F32:$v, 0x10), (A2_tfrsi(i32 0x7fff)),
@@ -827,6 +847,15 @@ def: OpR_RR_pat<F2_dfcmpge,   setge,          i1, F64>;
 def: OpR_RR_pat<F2_dfcmpgt,   RevCmp<setlt>,  i1, F64>;
 def: OpR_RR_pat<F2_dfcmpge,   RevCmp<setle>,  i1, F64>;
 def: OpR_RR_pat<F2_dfcmpuo,   setuo,          i1, F64>;
+
+def: Pat<(i1 (HexagonSTRICT_FCMPEQ F32:$a, F32:$b)), (F2_sfcmpeq F32:$a, F32:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPGT F32:$a, F32:$b)), (F2_sfcmpgt F32:$a, F32:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPGE F32:$a, F32:$b)), (F2_sfcmpge F32:$a, F32:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPUO F32:$a, F32:$b)), (F2_sfcmpuo F32:$a, F32:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPEQ F64:$a, F64:$b)), (F2_dfcmpeq F64:$a, F64:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPGT F64:$a, F64:$b)), (F2_dfcmpgt F64:$a, F64:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPGE F64:$a, F64:$b)), (F2_dfcmpge F64:$a, F64:$b)>;
+def: Pat<(i1 (HexagonSTRICT_FCMPUO F64:$a, F64:$b)), (F2_dfcmpuo F64:$a, F64:$b)>;
 
 // Avoid C4_cmpneqi, C4_cmpltei, C4_cmplteui, since they cannot form compounds.
 

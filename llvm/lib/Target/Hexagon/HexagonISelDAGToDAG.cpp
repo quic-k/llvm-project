@@ -953,58 +953,81 @@ static SDNode *getNonConstrainedFPNode(SelectionDAG *DAG, Ts &&...Args) {
   return N;
 }
 
-void HexagonDAGToDAGISel::FDiv(SDNode *N) {
-  const SDLoc &dl(N);
-  ArrayRef<EVT> ResultType(N->value_begin(), N->value_end());
-  SmallVector<SDValue, 2> Ops;
-  Ops = {N->getOperand(0), N->getOperand(1)};
-  SDVTList VTs;
-  VTs = CurDAG->getVTList(MVT::f32, MVT::f32);
-  SDNode *ResScale =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sfrecipa, dl, VTs, Ops);
-  SDNode *D =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupd, dl, MVT::f32, Ops);
+// Emits the division sequence for A / B and returns the node that holds the
+// quotient. A null Chain is a non-constrained division, so the nodes are marked
+// NoFPExcept. Otherwise every node takes the chain, and *Chain is updated to
+// the chain of the last node.
+SDNode *HexagonDAGToDAGISel::emitDivSequence(const SDLoc &dl, SDValue A,
+                                             SDValue B, SDValue *Chain) {
+  auto EmitFP = [&](unsigned Opc,
+                    std::initializer_list<SDValue> Args) -> SDNode * {
+    SmallVector<SDValue, 5> Ops(Args);
+    if (!Chain)
+      return getNonConstrainedFPNode(CurDAG, Opc, dl, MVT::f32, Ops);
+    Ops.push_back(*Chain);
+    SDNode *Res = CurDAG->getMachineNode(
+        Opc, dl, CurDAG->getVTList(MVT::f32, MVT::Other), Ops);
+    *Chain = SDValue(Res, 1);
+    return Res;
+  };
+  auto EmitInt = [&](unsigned Opc, ArrayRef<SDValue> Ops) -> SDNode * {
+    if (!Chain)
+      return getNonConstrainedFPNode(CurDAG, Opc, dl, MVT::f32, Ops);
+    return CurDAG->getMachineNode(Opc, dl, MVT::f32, Ops);
+  };
+
+  SmallVector<SDValue, 3> RecipOps = {A, B};
+  SDNode *ResScale;
+  if (Chain) {
+    RecipOps.push_back(*Chain);
+    ResScale = CurDAG->getMachineNode(
+        Hexagon::F2_sfrecipa, dl,
+        CurDAG->getVTList(MVT::f32, MVT::f32, MVT::Other), RecipOps);
+    *Chain = SDValue(ResScale, 2);
+  } else {
+    ResScale = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sfrecipa, dl,
+                                       CurDAG->getVTList(MVT::f32, MVT::f32),
+                                       RecipOps);
+  }
+  SDNode *D = EmitFP(Hexagon::F2_sffixupd, {A, B});
 
   SDValue C = CurDAG->getTargetConstant(0x3f800000, dl, MVT::i32);
-  SDNode *constNode =
-      getNonConstrainedFPNode(CurDAG, Hexagon::A2_tfrsi, dl, MVT::f32, C);
+  SDNode *constNode = EmitInt(Hexagon::A2_tfrsi, {C});
 
-  SDNode *n =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffixupn, dl, MVT::f32, Ops);
-  SDNode *Err = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
-                                        MVT::f32, SDValue(constNode, 0),
-                                        SDValue(D, 0), SDValue(ResScale, 0));
-  SDNode *NewRec = getNonConstrainedFPNode(
-      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(ResScale, 0),
-      SDValue(Err, 0), SDValue(ResScale, 0));
-  SDNode *newErr = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl,
-                                           MVT::f32, SDValue(constNode, 0),
-                                           SDValue(D, 0), SDValue(NewRec, 0));
-  SDNode *q = getNonConstrainedFPNode(
-      CurDAG, Hexagon::A2_andir, dl, MVT::f32, SDValue(n, 0),
-      CurDAG->getTargetConstant(0x80000000, dl, MVT::i32));
-  SDNode *NewQ =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32,
-                              SDValue(q, 0), SDValue(n, 0), SDValue(NewRec, 0));
-  SDNode *NNewRec = getNonConstrainedFPNode(
-      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewRec, 0),
-      SDValue(newErr, 0), SDValue(NewRec, 0));
-  SDNode *qErr =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl, MVT::f32,
-                              SDValue(n, 0), SDValue(D, 0), SDValue(NewQ, 0));
-  SDNode *NNewQ = getNonConstrainedFPNode(
-      CurDAG, Hexagon::F2_sffma_lib, dl, MVT::f32, SDValue(NewQ, 0),
-      SDValue(qErr, 0), SDValue(NNewRec, 0));
+  SDNode *n = EmitFP(Hexagon::F2_sffixupn, {A, B});
+  SDNode *Err =
+      EmitFP(Hexagon::F2_sffms_lib,
+             {SDValue(constNode, 0), SDValue(D, 0), SDValue(ResScale, 0)});
+  SDNode *NewRec =
+      EmitFP(Hexagon::F2_sffma_lib,
+             {SDValue(ResScale, 0), SDValue(Err, 0), SDValue(ResScale, 0)});
+  SDNode *newErr =
+      EmitFP(Hexagon::F2_sffms_lib,
+             {SDValue(constNode, 0), SDValue(D, 0), SDValue(NewRec, 0)});
+  SDNode *q = EmitInt(
+      Hexagon::A2_andir,
+      {SDValue(n, 0), CurDAG->getTargetConstant(0x80000000, dl, MVT::i32)});
+  SDNode *NewQ = EmitFP(Hexagon::F2_sffma_lib,
+                        {SDValue(q, 0), SDValue(n, 0), SDValue(NewRec, 0)});
+  SDNode *NNewRec =
+      EmitFP(Hexagon::F2_sffma_lib,
+             {SDValue(NewRec, 0), SDValue(newErr, 0), SDValue(NewRec, 0)});
+  SDNode *qErr = EmitFP(Hexagon::F2_sffms_lib,
+                        {SDValue(n, 0), SDValue(D, 0), SDValue(NewQ, 0)});
+  SDNode *NNewQ =
+      EmitFP(Hexagon::F2_sffma_lib,
+             {SDValue(NewQ, 0), SDValue(qErr, 0), SDValue(NNewRec, 0)});
+  SDNode *NqErr = EmitFP(Hexagon::F2_sffms_lib,
+                         {SDValue(n, 0), SDValue(NNewQ, 0), SDValue(D, 0)});
+  return EmitFP(Hexagon::F2_sffma_sc,
+                {SDValue(NNewQ, 0), SDValue(NqErr, 0), SDValue(NNewRec, 0),
+                 SDValue(ResScale, 1)});
+}
 
-  SDNode *NqErr =
-      getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffms_lib, dl, MVT::f32,
-                              SDValue(n, 0), SDValue(NNewQ, 0), SDValue(D, 0));
-  std::array<SDValue, 4> temp1 = {SDValue(NNewQ, 0), SDValue(NqErr, 0),
-                                  SDValue(NNewRec, 0), SDValue(ResScale, 1)};
-  ArrayRef<SDValue> OpValue1(temp1);
-  SDNode *FinalNewQ = getNonConstrainedFPNode(CurDAG, Hexagon::F2_sffma_sc, dl,
-                                              MVT::f32, OpValue1);
-  ReplaceNode(N, FinalNewQ);
+void HexagonDAGToDAGISel::FDiv(SDNode *N) {
+  const SDLoc &dl(N);
+  ReplaceNode(N,
+              emitDivSequence(dl, N->getOperand(0), N->getOperand(1), nullptr));
 }
 
 void HexagonDAGToDAGISel::FastFDiv(SDNode *N) {
@@ -1049,6 +1072,18 @@ void HexagonDAGToDAGISel::SelectFDiv(SDNode *N) {
     FastFDiv(N);
   else
     FDiv(N);
+}
+
+// Constrained division: the same sequence as FDiv, with the chain threaded
+// through it so the nodes keep their order with the other constrained
+// operations.
+void HexagonDAGToDAGISel::StrictFDiv(SDNode *N) {
+  const SDLoc &dl(N);
+  SDValue Chain = N->getOperand(0);
+  SDNode *Q = emitDivSequence(dl, N->getOperand(1), N->getOperand(2), &Chain);
+  ReplaceUses(SDValue(N, 0), SDValue(Q, 0));
+  ReplaceUses(SDValue(N, 1), Chain);
+  CurDAG->RemoveDeadNode(N);
 }
 
 void HexagonDAGToDAGISel::Select(SDNode *N) {
@@ -1098,6 +1133,8 @@ void HexagonDAGToDAGISel::Select(SDNode *N) {
   case HexagonISD::V2Q:           return SelectV2Q(N);
   case ISD::FDIV:
     return SelectFDiv(N);
+  case ISD::STRICT_FDIV:
+    return StrictFDiv(N);
   }
 
   SelectCode(N);

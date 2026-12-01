@@ -1123,17 +1123,183 @@ HexagonTargetLowering::LowerVACOPY(SDValue Op, SelectionDAG &DAG) const {
                        MachinePointerInfo(SrcSV));
 }
 
+SDValue HexagonTargetLowering::LowerStrictFDIV(SDValue Op,
+                                               SelectionDAG &DAG) const {
+  if (DAG.getMachineFunction().getFunction().hasOptSize())
+    return SDValue();
+  else
+    return Op;
+}
+
 SDValue HexagonTargetLowering::LowerStrictFSETCC(SDValue Op,
                                                  SelectionDAG &DAG) const {
-  // The compare is not part of the chain, so a compare whose result is unused
-  // is removed.
   const SDLoc &dl(Op);
+  bool IsSignaling = Op.getOpcode() == ISD::STRICT_FSETCCS;
   SDValue Chain = Op.getOperand(0);
   SDValue LHS = Op.getOperand(1);
   SDValue RHS = Op.getOperand(2);
   ISD::CondCode CC = Op.getOperandCondCode(3);
-  SDValue Cmp = DAG.getSetCC(dl, Op.getValueType(), LHS, RHS, CC);
-  return DAG.getMergeValues({Cmp, Chain}, dl);
+  EVT VT = LHS.getValueType();
+
+  // The hardware compares are quiet: they raise invalid only for signaling
+  // NaNs. Each compare takes the chain of the previous one, so the compares
+  // are not merged or moved across other constrained operations.
+  auto Cmp = [&](unsigned Opc, SDValue A, SDValue B) {
+    SDValue N =
+        DAG.getNode(Opc, dl, DAG.getVTList(MVT::i1, MVT::Other), {Chain, A, B});
+    Chain = N.getValue(1);
+    return N.getValue(0);
+  };
+  auto EQ = [&](SDValue A, SDValue B) {
+    return Cmp(HexagonISD::STRICT_FCMPEQ, A, B);
+  };
+  auto GT = [&](SDValue A, SDValue B) {
+    return Cmp(HexagonISD::STRICT_FCMPGT, A, B);
+  };
+  auto GE = [&](SDValue A, SDValue B) {
+    return Cmp(HexagonISD::STRICT_FCMPGE, A, B);
+  };
+  auto UO = [&](SDValue A, SDValue B) {
+    return Cmp(HexagonISD::STRICT_FCMPUO, A, B);
+  };
+  auto Not = [&](SDValue X) { return DAG.getNOT(dl, X, MVT::i1); };
+  auto Or = [&](SDValue A, SDValue B) {
+    return DAG.getNode(ISD::OR, dl, MVT::i1, A, B);
+  };
+
+  // Every predicate is built from the ordered quiet compares EQ, GT, GE and
+  // UO, with operands swapped and results inverted where needed.
+  SDValue Res;
+  switch (CC) {
+  case ISD::SETFALSE:
+  case ISD::SETFALSE2:
+    Res = DAG.getConstant(0, dl, MVT::i1);
+    break;
+  case ISD::SETTRUE:
+  case ISD::SETTRUE2:
+    Res = DAG.getConstant(1, dl, MVT::i1);
+    break;
+  case ISD::SETOEQ:
+  case ISD::SETEQ:
+    Res = EQ(LHS, RHS);
+    break;
+  case ISD::SETOGT:
+  case ISD::SETGT:
+    Res = GT(LHS, RHS);
+    break;
+  case ISD::SETOGE:
+  case ISD::SETGE:
+    Res = GE(LHS, RHS);
+    break;
+  case ISD::SETOLT:
+  case ISD::SETLT:
+    Res = GT(RHS, LHS);
+    break;
+  case ISD::SETOLE:
+  case ISD::SETLE:
+    Res = GE(RHS, LHS);
+    break;
+  case ISD::SETONE: {
+    SDValue Gt = GT(LHS, RHS);
+    SDValue Lt = GT(RHS, LHS);
+    Res = Or(Gt, Lt);
+    break;
+  }
+  case ISD::SETUNE:
+  case ISD::SETNE:
+    Res = Not(EQ(LHS, RHS));
+    break;
+  case ISD::SETO:
+    Res = Not(UO(LHS, RHS));
+    break;
+  case ISD::SETUO:
+    Res = UO(LHS, RHS);
+    break;
+  case ISD::SETUEQ: {
+    SDValue Un = UO(LHS, RHS);
+    SDValue Eq = EQ(LHS, RHS);
+    Res = Or(Un, Eq);
+    break;
+  }
+  case ISD::SETUGT:
+    Res = Not(GE(RHS, LHS));
+    break;
+  case ISD::SETUGE:
+    Res = Not(GT(RHS, LHS));
+    break;
+  case ISD::SETULT:
+    Res = Not(GE(LHS, RHS));
+    break;
+  case ISD::SETULE:
+    Res = Not(GT(LHS, RHS));
+    break;
+  default:
+    llvm_unreachable("unexpected floating-point condition code");
+  }
+
+  if (IsSignaling) {
+    // C relational operators must raise invalid for any NaN operand, but the
+    // quiet compares only do so for signaling NaNs. Subtracting infinity from
+    // itself raises invalid, and the chain keeps the subtraction in place even
+    // though its result is unused. The selected operand is inf for an unordered
+    // pair and +0.0 otherwise, so the subtraction raises nothing in the latter
+    // case.
+    SDValue Unordered = UO(LHS, RHS);
+    EVT IntVT = VT == MVT::f64 ? MVT::i64 : MVT::i32;
+    SDValue Inf = DAG.getConstant(VT == MVT::f64 ? 0x7ff0000000000000ULL
+                                                 : 0x7f800000ULL,
+                                  dl, IntVT);
+    SDValue Zero = DAG.getConstant(0, dl, IntVT);
+    SDValue Sel = DAG.getSelect(dl, IntVT, Unordered, Inf, Zero);
+    SDValue Val = DAG.getBitcast(VT, Sel);
+    SDValue Sub =
+        DAG.getNode(ISD::STRICT_FSUB, dl, DAG.getVTList(VT, MVT::Other),
+                    {Chain, Val, Val});
+    Chain = Sub.getValue(1);
+  }
+
+  return DAG.getMergeValues({Res, Chain}, dl);
+}
+
+SDValue HexagonTargetLowering::LowerStrictFP_TO_UINT(SDValue Op,
+                                                     SelectionDAG &DAG) const {
+  // The hardware raises invalid for every negative input, but a value in
+  // (-1, 0) truncates to 0, which is inexact. Convert the absolute value of
+  // such inputs instead.
+  const SDLoc &dl(Op);
+  SDValue Chain = Op.getOperand(0);
+  SDValue Src = Op.getOperand(1);
+  EVT SrcVT = Src.getValueType();
+  EVT BitsVT = SrcVT.changeTypeToInteger();
+  SDVTList CmpVTs = DAG.getVTList(MVT::i1, MVT::Other);
+
+  SDValue Gt = DAG.getNode(HexagonISD::STRICT_FCMPGT, dl, CmpVTs,
+                           {Chain, Src, DAG.getConstantFP(-1.0, dl, SrcVT)});
+  SDValue AboveNegOne = Gt.getValue(0);
+  Chain = Gt.getValue(1);
+  SDValue Lt = DAG.getNode(HexagonISD::STRICT_FCMPGT, dl, CmpVTs,
+                           {Chain, DAG.getConstantFP(0.0, dl, SrcVT), Src});
+  SDValue BelowZero = Lt.getValue(0);
+  Chain = Lt.getValue(1);
+  SDValue Cond = DAG.getNode(ISD::AND, dl, MVT::i1, AboveNegOne, BelowZero);
+
+  SDValue Bits = DAG.getBitcast(BitsVT, Src);
+  SDValue Abs = DAG.getNode(
+      ISD::AND, dl, BitsVT, Bits,
+      DAG.getConstant(APInt::getSignedMaxValue(BitsVT.getSizeInBits()), dl,
+                      BitsVT));
+  SDValue Val =
+      DAG.getBitcast(SrcVT, DAG.getSelect(dl, BitsVT, Cond, Abs, Bits));
+
+  SDValue Conv = DAG.getNode(HexagonISD::STRICT_FP_TO_UINT_CHOP, dl,
+                             DAG.getVTList(Op.getValueType(), MVT::Other),
+                             {Chain, Val});
+  return DAG.getMergeValues({Conv.getValue(0), Conv.getValue(1)}, dl);
+}
+
+ArrayRef<MCPhysReg> HexagonTargetLowering::getRoundingControlRegisters() const {
+  static const MCPhysReg RoundingControlRegs[] = {Hexagon::USR};
+  return RoundingControlRegs;
 }
 
 SDValue HexagonTargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
@@ -1932,6 +2098,7 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::FSUB, MVT::f64, Expand);
   setOperationAction(ISD::FMUL, MVT::f64, Expand);
   setOperationAction(ISD::FDIV, MVT::f32, Custom);
+  setOperationAction(ISD::STRICT_FDIV, MVT::f32, Custom);
 
   // Constrained FP operations are kept as STRICT_* nodes, selected by the
   // patterns in HexagonPatterns.td, instead of being mutated to the
@@ -1972,7 +2139,7 @@ HexagonTargetLowering::HexagonTargetLowering(const TargetMachine &TM,
     for (MVT VT : {MVT::i1, MVT::i8, MVT::i16})
       setOperationAction(Opc, VT, Promote);
   for (MVT VT : {MVT::i32, MVT::i64}) {
-    setOperationAction(ISD::STRICT_FP_TO_UINT, VT, Legal);
+    setOperationAction(ISD::STRICT_FP_TO_UINT, VT, Custom);
     setOperationAction(ISD::STRICT_FP_TO_SINT, VT, Legal);
     setOperationAction(ISD::STRICT_UINT_TO_FP, VT, Legal);
     setOperationAction(ISD::STRICT_SINT_TO_FP, VT, Legal);
@@ -3537,6 +3704,8 @@ HexagonTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
 
     case ISD::FDIV:
       return LowerFDIV(Op, DAG);
+    case ISD::STRICT_FDIV:
+      return LowerStrictFDIV(Op, DAG);
     case ISD::CONCAT_VECTORS:       return LowerCONCAT_VECTORS(Op, DAG);
     case ISD::INSERT_SUBVECTOR:     return LowerINSERT_SUBVECTOR(Op, DAG);
     case ISD::INSERT_VECTOR_ELT:    return LowerINSERT_VECTOR_ELT(Op, DAG);
@@ -3572,6 +3741,8 @@ HexagonTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     case ISD::STRICT_FSETCC:
     case ISD::STRICT_FSETCCS:
       return LowerStrictFSETCC(Op, DAG);
+    case ISD::STRICT_FP_TO_UINT:
+      return LowerStrictFP_TO_UINT(Op, DAG);
     case ISD::VSELECT:              return LowerVSELECT(Op, DAG);
     case ISD::SELECT:
       return LowerBoolVectorSelect(Op, DAG);
